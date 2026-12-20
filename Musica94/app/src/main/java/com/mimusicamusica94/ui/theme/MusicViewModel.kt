@@ -51,6 +51,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedPlaylistId = MutableStateFlow<Long?>(null)
     val selectedPlaylistId: StateFlow<Long?> = _selectedPlaylistId.asStateFlow()
 
+    private val _selectedGroupKey = MutableStateFlow<String?>(null)
+    val selectedGroupKey: StateFlow<String?> = _selectedGroupKey.asStateFlow()
+
     // Flujos reactivos desde Room
     val favoriteIds: StateFlow<Set<Long>> = dao.getAllFavoriteIds()
         .map { it.toSet() }
@@ -65,6 +68,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery,
         _currentFilter,
         _selectedPlaylistId,
+        _selectedGroupKey,
         favoriteIds,
         playlists
     ) { args ->
@@ -73,12 +77,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val query = args[1] as String
         val filter = args[2] as LibraryFilter
         val playlistId = args[3] as Long?
+        val groupKey = args[4] as String?
         @Suppress("UNCHECKED_CAST")
-        val favSet = args[4] as Set<Long>
+        val favSet = args[5] as Set<Long>
         @Suppress("UNCHECKED_CAST")
-        val allPlaylists = args[5] as List<PlaylistWithTracks>
+        val allPlaylists = args[6] as List<PlaylistWithTracks>
 
-        // 1. Filtrar por categoría
         val categoryFiltered = when (filter) {
             LibraryFilter.ALL -> allTracks
             LibraryFilter.FAVORITES -> allTracks.filter { it.id in favSet }
@@ -87,9 +91,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val trackIdsInPlaylist = targetPlaylist?.trackRefs?.map { it.trackId }?.toSet() ?: emptySet()
                 allTracks.filter { it.id in trackIdsInPlaylist }
             }
+            LibraryFilter.ARTISTS -> {
+                if (groupKey == null) emptyList()
+                else allTracks.filter { it.artist.ifBlank { "Artista desconocido" } == groupKey }
+            }
+            LibraryFilter.FOLDERS -> {
+                if (groupKey == null) emptyList()
+                else allTracks.filter { it.folderPath == groupKey }
+            }
         }
 
-        // 2. Filtrar por texto de búsqueda
         if (query.isBlank()) {
             categoryFiltered
         } else {
@@ -157,6 +168,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun selectFilter(filter: LibraryFilter, playlistId: Long? = null) {
         _currentFilter.value = filter
         _selectedPlaylistId.value = playlistId
+        _selectedGroupKey.value = null // Al cambiar de chip, reiniciamos el grupo abierto
+    }
+
+    fun selectGroup(key: String) {
+        _selectedGroupKey.value = key
+    }
+
+    fun clearSelectedGroup() {
+        _selectedGroupKey.value = null
     }
 
     // --- ACCIONES DE FAVORITOS Y PLAYLISTS ---
@@ -297,8 +317,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private val _selectedGroupKey = MutableStateFlow<String?>(null)
-    val selectedGroupKey: StateFlow<String?> = _selectedGroupKey.asStateFlow()
 
     // Genera la lista de Artistas o Carpetas agrupadas según el chip activo
     val currentGroups: StateFlow<List<AudioGroup>> = combine(

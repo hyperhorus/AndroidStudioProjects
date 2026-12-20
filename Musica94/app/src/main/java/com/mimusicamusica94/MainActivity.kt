@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.mimusicamusica94.model.AudioTrack
 import com.mimusicamusica94.ui.MusicViewModel
+import com.mimusicamusica94.ui.AudioGroup
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.ui.graphics.Color
 import com.mimusicamusica94.data.db.PlaylistWithTracks
@@ -46,6 +47,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MusicAppScreen(viewModel: MusicViewModel) {
+    val selectedGroupKey by viewModel.selectedGroupKey.collectAsState()
+    val currentGroups by viewModel.currentGroups.collectAsState()
+
     val audioList by viewModel.displayedAudioList.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
     val currentFilter by viewModel.currentFilter.collectAsState()
@@ -59,6 +63,12 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
     val totalDuration by viewModel.totalDuration.collectAsState()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
+
+    val isShowingGroupsList =
+        (currentFilter == LibraryFilter.ARTISTS || currentFilter == LibraryFilter.FOLDERS) &&
+                selectedGroupKey == null
+
+
 
     // Estados para diálogos modales
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -132,18 +142,39 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val headerTitle = activePlaylist?.let {
-                    "${it.playlist.name} (${audioList.size})"
-                } ?: "Mi Biblioteca (${audioList.size})"
-
-                Text(
-                    text = headerTitle,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
-                )
+                ) {
+                    // Botón Atrás cuando estamos dentro de un Artista o Carpeta
+                    if (selectedGroupKey != null &&
+                        (currentFilter == LibraryFilter.ARTISTS || currentFilter == LibraryFilter.FOLDERS)
+                    ) {
+                        IconButton(onClick = { viewModel.clearSelectedGroup() }) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Volver")
+                        }
+                    }
+
+                    val headerTitle = when {
+                        activePlaylist != null -> "${activePlaylist.playlist.name} (${audioList.size})"
+                        currentFilter == LibraryFilter.ARTISTS && selectedGroupKey == null -> "Artistas (${currentGroups.size})"
+                        currentFilter == LibraryFilter.FOLDERS && selectedGroupKey == null -> "Carpetas (${currentGroups.size})"
+                        currentFilter == LibraryFilter.ARTISTS && selectedGroupKey != null -> "$selectedGroupKey (${audioList.size})"
+                        currentFilter == LibraryFilter.FOLDERS && selectedGroupKey != null -> {
+                            val folderName = audioList.firstOrNull()?.folderName ?: "Carpeta"
+                            "$folderName (${audioList.size})"
+                        }
+                        else -> "Mi Biblioteca (${audioList.size})"
+                    }
+
+                    Text(
+                        text = headerTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 // Solo mostramos el menú de tres puntos cuando estamos dentro de una Playlist
                 if (activePlaylist != null) {
@@ -229,6 +260,22 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                         }
                     )
                 }
+
+                item {
+                    FilterChip(
+                        selected = currentFilter == LibraryFilter.ARTISTS,
+                        onClick = { viewModel.selectFilter(LibraryFilter.ARTISTS) },
+                        label = { Text("Artistas") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = currentFilter == LibraryFilter.FOLDERS,
+                        onClick = { viewModel.selectFilter(LibraryFilter.FOLDERS) },
+                        label = { Text("Carpetas") }
+                    )
+                }
+
                 items(playlists, key = { it.playlist.playlistId }) { item ->
                     FilterChip(
                         selected = currentFilter == LibraryFilter.PLAYLIST &&
@@ -248,17 +295,30 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
             }
 
             Spacer(modifier = Modifier.height(12.dp))
-
             if (!hasPermission) {
                 Button(onClick = { launcher.launch(permissionToRequest) }) {
                     Text("Conceder permiso de audio")
+                }
+            } else if (isShowingGroupsList) {
+                if (currentGroups.isEmpty()) {
+                    Text("No se encontraron grupos.")
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(currentGroups, key = { it.key }) { group ->
+                            AudioGroupRow(
+                                group = group,
+                                isFolder = currentFilter == LibraryFilter.FOLDERS,
+                                onClick = { viewModel.selectGroup(group.key) }
+                            )
+                        }
+                    }
                 }
             } else if (audioList.isEmpty()) {
                 Text(
                     text = when {
                         searchQuery.isNotEmpty() -> "No hay coincidencias para \"$searchQuery\"."
                         currentFilter == LibraryFilter.FAVORITES -> "Aún no tienes canciones favoritas."
-                        currentFilter == LibraryFilter.PLAYLIST -> "Esta playlist está vacía. Usa el botón '+' en cualquier canción para agregarla."
+                        currentFilter == LibraryFilter.PLAYLIST -> "Esta playlist está vacía."
                         else -> "No se encontraron archivos de audio."
                     }
                 )
@@ -653,6 +713,53 @@ fun DeletePlaylistDialog(
         }
     )
 }
+
+@Composable
+fun AudioGroupRow(
+    group: AudioGroup,
+    isFolder: Boolean,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (isFolder) Icons.Default.Folder else Icons.Default.Person,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(32.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.title,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val countLabel = if (group.trackCount == 1) "1 canción" else "${group.trackCount} canciones"
+                Text(
+                    text = "${group.subtitle} • $countLabel",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.ChevronRight,
+                contentDescription = "Abrir"
+            )
+        }
+    }
+}
+
 fun formatDuration(durationMs: Long): String {
     val totalSeconds = durationMs / 1000
     val minutes = totalSeconds / 60
