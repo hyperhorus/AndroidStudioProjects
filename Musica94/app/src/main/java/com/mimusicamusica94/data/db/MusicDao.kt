@@ -8,7 +8,7 @@ import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
-interface `MusicDao.kt` {
+interface MusicDao {
 
     // --- FAVORITOS ---
     @Query("SELECT trackId FROM favorites")
@@ -36,4 +36,12 @@ interface `MusicDao.kt` {
     @Transaction
     @Query("SELECT * FROM playlists ORDER BY name ASC")
     fun getPlaylistsWithTracks(): Flow<List<PlaylistWithTracks>>
+
+    // Renombrar una playlist existente
+    @Query("UPDATE playlists SET name = :newName WHERE playlistId = :playlistId")
+    suspend fun renamePlaylist(playlistId: Long, newName: String)
+
+    // Eliminar referencias de canciones de una playlist
+    @Query("DELETE FROM playlist_track_cross_ref WHERE playlistId = :playlistId")
+    suspend fun clearPlaylistTracks(playlistId: Long)
 }

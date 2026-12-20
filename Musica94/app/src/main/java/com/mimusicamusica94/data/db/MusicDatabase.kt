@@ -10,18 +10,18 @@ import androidx.room.RoomDatabase
     version = 1,
     exportSchema = false
 )
-abstract class `MusicDatabase.kt` : RoomDatabase() {
-    abstract fun musicDao(): `MusicDao.kt`
+abstract class MusicDatabase : RoomDatabase() {
+    abstract fun musicDao(): MusicDao
 
     companion object {
         @Volatile
-        private var INSTANCE: `MusicDatabase.kt`? = null
+        private var INSTANCE: MusicDatabase? = null
 
-        fun getDatabase(context: Context): `MusicDatabase.kt` {
+        fun getDatabase(context: Context): MusicDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
-                    `MusicDatabase.kt`::class.java,
+                    MusicDatabase::class.java,
                     "music_app_database"
                 ).build()
                 INSTANCE = instance

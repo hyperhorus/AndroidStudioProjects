@@ -24,6 +24,10 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.mimusicamusica94.model.AudioTrack
 import com.mimusicamusica94.ui.MusicViewModel
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.ui.graphics.Color
+import com.mimusicamusica94.data.db.PlaylistWithTracks
+import com.mimusicamusica94.ui.LibraryFilter
 
 class MainActivity : ComponentActivity() {
     private val musicViewModel: MusicViewModel by viewModels()
@@ -42,14 +46,36 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MusicAppScreen(viewModel: MusicViewModel) {
-    val audioList by viewModel.filteredAudioList.collectAsState()
+    val audioList by viewModel.displayedAudioList.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
+    val currentFilter by viewModel.currentFilter.collectAsState()
+    val selectedPlaylistId by viewModel.selectedPlaylistId.collectAsState()
+    val favoriteIds by viewModel.favoriteIds.collectAsState()
+    val playlists by viewModel.playlists.collectAsState()
+
     val currentTrack by viewModel.currentTrack.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
     val currentPosition by viewModel.currentPosition.collectAsState()
     val totalDuration by viewModel.totalDuration.collectAsState()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
+
+    // Estados para diálogos modales
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var trackForPlaylistDialog by remember { mutableStateOf<AudioTrack?>(null) }
+
+    var showPlaylistMenu by remember { mutableStateOf(false) }
+    var playlistToRename by remember { mutableStateOf<PlaylistWithTracks?>(null) }
+    var playlistToDelete by remember { mutableStateOf<PlaylistWithTracks?>(null) }
+
+    // Obtenemos la playlist actualmente seleccionada (si el filtro está en PLAYLIST)
+    val activePlaylist = remember(currentFilter, selectedPlaylistId, playlists) {
+        if (currentFilter == LibraryFilter.PLAYLIST) {
+            playlists.find { it.playlist.playlistId == selectedPlaylistId }
+        } else {
+            null
+        }
+    }
 
     val permissionToRequest = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Manifest.permission.READ_MEDIA_AUDIO
@@ -101,23 +127,70 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                 .padding(paddingValues)
                 .padding(16.dp)
         ) {
-            Text(
-                text = "Musica (${audioList.size})",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                val headerTitle = activePlaylist?.let {
+                    "${it.playlist.name} (${audioList.size})"
+                } ?: "Mi Biblioteca (${audioList.size})"
+
+                Text(
+                    text = headerTitle,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Solo mostramos el menú de tres puntos cuando estamos dentro de una Playlist
+                if (activePlaylist != null) {
+                    Box {
+                        IconButton(onClick = { showPlaylistMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Opciones de playlist")
+                        }
+                        DropdownMenu(
+                            expanded = showPlaylistMenu,
+                            onDismissRequest = { showPlaylistMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Renombrar playlist") },
+                                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                onClick = {
+                                    showPlaylistMenu = false
+                                    playlistToRename = activePlaylist
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Eliminar playlist", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    showPlaylistMenu = false
+                                    playlistToDelete = activePlaylist
+                                }
+                            )
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Barra de búsqueda en tiempo real
+            // Barra de búsqueda
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { viewModel.onSearchQueryChanged(it) },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("Buscar canción o artista...") },
-                leadingIcon = {
-                    Icon(Icons.Default.Search, contentDescription = "Buscar")
-                },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Buscar") },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
@@ -128,6 +201,52 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                 singleLine = true
             )
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Selector horizontal de Filtros y Playlists
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                item {
+                    FilterChip(
+                        selected = currentFilter == LibraryFilter.ALL,
+                        onClick = { viewModel.selectFilter(LibraryFilter.ALL) },
+                        label = { Text("Todas") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = currentFilter == LibraryFilter.FAVORITES,
+                        onClick = { viewModel.selectFilter(LibraryFilter.FAVORITES) },
+                        label = { Text("Favoritas (${favoriteIds.size})") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Favorite,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    )
+                }
+                items(playlists, key = { it.playlist.playlistId }) { item ->
+                    FilterChip(
+                        selected = currentFilter == LibraryFilter.PLAYLIST &&
+                                selectedPlaylistId == item.playlist.playlistId,
+                        onClick = {
+                            viewModel.selectFilter(LibraryFilter.PLAYLIST, item.playlist.playlistId)
+                        },
+                        label = { Text("${item.playlist.name} (${item.trackRefs.size})") }
+                    )
+                }
+                item {
+                    AssistChip(
+                        onClick = { showCreatePlaylistDialog = true },
+                        label = { Text("+ Nueva Playlist") }
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
 
             if (!hasPermission) {
@@ -136,8 +255,12 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                 }
             } else if (audioList.isEmpty()) {
                 Text(
-                    text = if (searchQuery.isNotEmpty()) "No hay coincidencias para \"$searchQuery\"."
-                    else "No se encontraron archivos de audio."
+                    text = when {
+                        searchQuery.isNotEmpty() -> "No hay coincidencias para \"$searchQuery\"."
+                        currentFilter == LibraryFilter.FAVORITES -> "Aún no tienes canciones favoritas."
+                        currentFilter == LibraryFilter.PLAYLIST -> "Esta playlist está vacía. Usa el botón '+' en cualquier canción para agregarla."
+                        else -> "No se encontraron archivos de audio."
+                    }
                 )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -145,19 +268,85 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                         AudioItemRow(
                             track = track,
                             isSelected = track.id == currentTrack?.id,
-                            onClick = { viewModel.playTrack(track) }
+                            isFavorite = track.id in favoriteIds,
+                            isInsidePlaylist = currentFilter == LibraryFilter.PLAYLIST,
+                            onClick = { viewModel.playTrack(track) },
+                            onToggleFavorite = { viewModel.toggleFavorite(track.id) },
+                            onAddToPlaylistClick = { trackForPlaylistDialog = track },
+                            onRemoveFromPlaylistClick = { viewModel.removeTrackFromCurrentPlaylist(track.id) }
                         )
                     }
                 }
             }
         }
     }
+
+    // Diálogo para crear una nueva Playlist
+    if (showCreatePlaylistDialog) {
+        CreatePlaylistDialog(
+            onDismiss = { showCreatePlaylistDialog = false },
+            onConfirm = { name ->
+                viewModel.createPlaylist(name)
+                showCreatePlaylistDialog = false
+            }
+        )
+    }
+
+    // Diálogo para agregar una canción a una Playlist existente
+    trackForPlaylistDialog?.let { selectedTrack ->
+        AddToPlaylistDialog(
+            track = selectedTrack,
+            playlists = playlists,
+            onDismiss = { trackForPlaylistDialog = null },
+            onSelectPlaylist = { playlistId ->
+                viewModel.addTrackToPlaylist(playlistId, selectedTrack.id)
+                trackForPlaylistDialog = null
+            },
+            onCreateNewClick = {
+                trackForPlaylistDialog = null
+                showCreatePlaylistDialog = true
+            }
+        )
+    }
+
+    //DIalogo aqui
+    // Diálogo para Renombrar Playlist
+    playlistToRename?.let { target ->
+        RenamePlaylistDialog(
+            currentName = target.playlist.name,
+            onDismiss = { playlistToRename = null },
+            onConfirm = { newName ->
+                viewModel.renamePlaylist(target.playlist.playlistId, newName)
+                playlistToRename = null
+            }
+        )
+    }
+
+    // Diálogo de confirmación para Eliminar Playlist
+    playlistToDelete?.let { target ->
+        DeletePlaylistDialog(
+            playlistName = target.playlist.name,
+            onDismiss = { playlistToDelete = null },
+            onConfirm = {
+                viewModel.deletePlaylist(target.playlist.playlistId)
+                playlistToDelete = null
+            }
+        )
+    }
 }
 
 
 @Composable
-fun AudioItemRow(track: AudioTrack, isSelected: Boolean, onClick: () -> Unit) {
-    // Identificamos visualmente si proviene de memoria externa (SD) o interna
+fun AudioItemRow(
+    track: AudioTrack,
+    isSelected: Boolean,
+    isFavorite: Boolean,
+    isInsidePlaylist: Boolean,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onAddToPlaylistClick: () -> Unit,
+    onRemoveFromPlaylistClick: () -> Unit
+) {
     val storageType = if (track.path.contains("/storage/emulated/0")) "Interna" else "Externa (SD)"
 
     Card(
@@ -170,7 +359,7 @@ fun AudioItemRow(track: AudioTrack, isSelected: Boolean, onClick: () -> Unit) {
         )
     ) {
         Row(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -181,16 +370,102 @@ fun AudioItemRow(track: AudioTrack, isSelected: Boolean, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${track.artist} • [$storageType]",
+                    text = "${track.artist} • [$storageType] • ${formatDuration(track.duration)}",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
-            Text(
-                text = formatDuration(track.duration),
-                style = MaterialTheme.typography.labelMedium
-            )
+
+            // Botón de Favorito (Corazón)
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favorito",
+                    tint = if (isFavorite) Color.Red else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Botón para agregar a playlist o quitar si ya estamos dentro de una
+            if (isInsidePlaylist) {
+                IconButton(onClick = onRemoveFromPlaylistClick) {
+                    Icon(Icons.Default.Delete, contentDescription = "Quitar de playlist")
+                }
+            } else {
+                IconButton(onClick = onAddToPlaylistClick) {
+                    Icon(Icons.Default.PlaylistAdd, contentDescription = "Agregar a playlist")
+                }
+            }
         }
     }
+}
+
+@Composable
+fun CreatePlaylistDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var playlistName by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Nueva Playlist") },
+        text = {
+            OutlinedTextField(
+                value = playlistName,
+                onValueChange = { playlistName = it },
+                label = { Text("Nombre de la lista") },
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(playlistName) }) {
+                Text("Crear")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun AddToPlaylistDialog(
+    track: AudioTrack,
+    playlists: List<PlaylistWithTracks>,
+    onDismiss: () -> Unit,
+    onSelectPlaylist: (Long) -> Unit,
+    onCreateNewClick: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Agregar a Playlist") },
+        text = {
+            if (playlists.isEmpty()) {
+                Text("Aún no has creado ninguna playlist.")
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    items(playlists, key = { it.playlist.playlistId }) { item ->
+                        TextButton(
+                            onClick = { onSelectPlaylist(item.playlist.playlistId) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${item.playlist.name} (${item.trackRefs.size} canciones)",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCreateNewClick) {
+                Text("+ Crear nueva")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar")
+            }
+        }
+    )
 }
 
 @Composable
@@ -319,6 +594,65 @@ fun PlayerControlsBar(
     }
 }
 
+
+@Composable
+fun RenamePlaylistDialog(
+    currentName: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var updatedName by remember { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Renombrar Playlist") },
+        text = {
+            OutlinedTextField(
+                value = updatedName,
+                onValueChange = { updatedName = it },
+                label = { Text("Nuevo nombre") },
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(updatedName) },
+                enabled = updatedName.isNotBlank()
+            ) {
+                Text("Guardar")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
+
+@Composable
+fun DeletePlaylistDialog(
+    playlistName: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Eliminar Playlist") },
+        text = {
+            Text("¿Estás seguro de que deseas eliminar la lista \"$playlistName\"? Tus archivos de audio no se borrarán del dispositivo.")
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Eliminar", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        }
+    )
+}
 fun formatDuration(durationMs: Long): String {
     val totalSeconds = durationMs / 1000
     val minutes = totalSeconds / 60

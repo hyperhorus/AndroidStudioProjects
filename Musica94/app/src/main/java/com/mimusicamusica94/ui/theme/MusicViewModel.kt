@@ -7,6 +7,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.mimusicamusica94.data.AudioRepository
+import com.mimusicamusica94.data.db.FavoriteEntity
+import com.mimusicamusica94.data.db.MusicDatabase
+import com.mimusicamusica94.data.db.PlaylistEntity
+import com.mimusicamusica94.data.db.PlaylistTrackCrossRef
+import com.mimusicamusica94.data.db.PlaylistWithTracks
 import com.mimusicamusica94.model.AudioTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,28 +19,82 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+//enum class LibraryFilter { ALL, FAVORITES, PLAYLIST }
+enum class LibraryFilter { ALL, FAVORITES, PLAYLIST, ARTISTS, FOLDERS }
+
+data class AudioGroup(
+    val key: String,        // Ruta de carpeta o nombre exacto del artista
+    val title: String,      // Nombre visible en la tarjeta
+    val subtitle: String,   // Ej: "Memoria Interna" o "Artista"
+    val trackCount: Int
+)
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = AudioRepository(application)
+    private val dao = MusicDatabase.getDatabase(application).musicDao()
     val player: ExoPlayer = ExoPlayer.Builder(application).build()
 
-    // Lista maestra completa (se mantiene intacta para la navegación de cola)
     private val _allAudioList = MutableStateFlow<List<AudioTrack>>(emptyList())
 
-    // Texto de búsqueda en tiempo real
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    // Lista filtrada que observa la UI
-    val filteredAudioList: StateFlow<List<AudioTrack>> = combine(_allAudioList, _searchQuery) { list, query ->
+    // Filtros activos (Todas, Favoritas o una Playlist seleccionada)
+    private val _currentFilter = MutableStateFlow(LibraryFilter.ALL)
+    val currentFilter: StateFlow<LibraryFilter> = _currentFilter.asStateFlow()
+
+    private val _selectedPlaylistId = MutableStateFlow<Long?>(null)
+    val selectedPlaylistId: StateFlow<Long?> = _selectedPlaylistId.asStateFlow()
+
+    // Flujos reactivos desde Room
+    val favoriteIds: StateFlow<Set<Long>> = dao.getAllFavoriteIds()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val playlists: StateFlow<List<PlaylistWithTracks>> = dao.getPlaylistsWithTracks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Lista final filtrada por pestaña (Todas / Favoritas / Playlist) + Búsqueda
+    val displayedAudioList: StateFlow<List<AudioTrack>> = combine(
+        _allAudioList,
+        _searchQuery,
+        _currentFilter,
+        _selectedPlaylistId,
+        favoriteIds,
+        playlists
+    ) { args ->
+        @Suppress("UNCHECKED_CAST")
+        val allTracks = args[0] as List<AudioTrack>
+        val query = args[1] as String
+        val filter = args[2] as LibraryFilter
+        val playlistId = args[3] as Long?
+        @Suppress("UNCHECKED_CAST")
+        val favSet = args[4] as Set<Long>
+        @Suppress("UNCHECKED_CAST")
+        val allPlaylists = args[5] as List<PlaylistWithTracks>
+
+        // 1. Filtrar por categoría
+        val categoryFiltered = when (filter) {
+            LibraryFilter.ALL -> allTracks
+            LibraryFilter.FAVORITES -> allTracks.filter { it.id in favSet }
+            LibraryFilter.PLAYLIST -> {
+                val targetPlaylist = allPlaylists.find { it.playlist.playlistId == playlistId }
+                val trackIdsInPlaylist = targetPlaylist?.trackRefs?.map { it.trackId }?.toSet() ?: emptySet()
+                allTracks.filter { it.id in trackIdsInPlaylist }
+            }
+        }
+
+        // 2. Filtrar por texto de búsqueda
         if (query.isBlank()) {
-            list
+            categoryFiltered
         } else {
             val lowerQuery = query.trim().lowercase()
-            list.filter { track ->
+            categoryFiltered.filter { track ->
                 track.title.lowercase().contains(lowerQuery) ||
                         track.artist.lowercase().contains(lowerQuery)
             }
@@ -54,7 +113,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _totalDuration = MutableStateFlow(0L)
     val totalDuration: StateFlow<Long> = _totalDuration.asStateFlow()
 
-    // Nuevos estados: Shuffle y Repeat
     private val _isShuffleEnabled = MutableStateFlow(false)
     val isShuffleEnabled: StateFlow<Boolean> = _isShuffleEnabled.asStateFlow()
 
@@ -96,6 +154,63 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _searchQuery.value = newQuery
     }
 
+    fun selectFilter(filter: LibraryFilter, playlistId: Long? = null) {
+        _currentFilter.value = filter
+        _selectedPlaylistId.value = playlistId
+    }
+
+    // --- ACCIONES DE FAVORITOS Y PLAYLISTS ---
+    fun toggleFavorite(trackId: Long) {
+        viewModelScope.launch {
+            if (trackId in favoriteIds.value) {
+                dao.removeFavorite(trackId)
+            } else {
+                dao.addFavorite(FavoriteEntity(trackId = trackId))
+            }
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            dao.createPlaylist(PlaylistEntity(name = name.trim()))
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            dao.renamePlaylist(playlistId = playlistId, newName = newName.trim())
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            // 1. Borramos los vínculos de canciones de esa lista
+            dao.clearPlaylistTracks(playlistId)
+            // 2. Borramos la playlist
+            dao.deletePlaylist(playlistId)
+            // 3. Si el usuario estaba viendo esa playlist, regresamos a "Todas"
+            if (_selectedPlaylistId.value == playlistId) {
+                selectFilter(LibraryFilter.ALL, null)
+            }
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, trackId: Long) {
+        viewModelScope.launch {
+            dao.addTrackToPlaylist(PlaylistTrackCrossRef(playlistId = playlistId, trackId = trackId))
+        }
+    }
+
+    fun removeTrackFromCurrentPlaylist(trackId: Long) {
+        val playlistId = _selectedPlaylistId.value ?: return
+        viewModelScope.launch {
+            dao.removeTrackFromPlaylist(playlistId = playlistId, trackId = trackId)
+        }
+    }
+
+    // --- CONTROLES DE REPRODUCCIÓN ---
     fun toggleShuffle() {
         _isShuffleEnabled.value = !_isShuffleEnabled.value
     }
@@ -163,11 +278,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playNext(autoTriggered: Boolean = false) {
-        val list = _allAudioList.value
+        // Navega sobre la lista actualmente visible (Todas, Favoritas o la Playlist activa)
+        val list = displayedAudioList.value.ifEmpty { _allAudioList.value }
         val current = _currentTrack.value ?: return
         if (list.isEmpty()) return
 
-        // Si Shuffle está activo y hay más de 1 canción, elige una distinta al azar
         if (_isShuffleEnabled.value && list.size > 1) {
             val candidates = list.filter { it.id != current.id }
             playTrack(candidates.random())
@@ -178,17 +293,73 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (currentIndex != -1 && currentIndex + 1 < list.size) {
             playTrack(list[currentIndex + 1])
         } else if (!autoTriggered || _repeatMode.value == Player.REPEAT_MODE_ALL) {
-            // Vuelve al inicio si el usuario presionó "Siguiente" o si Repeat All está activo
             playTrack(list[0])
         }
     }
+
+    private val _selectedGroupKey = MutableStateFlow<String?>(null)
+    val selectedGroupKey: StateFlow<String?> = _selectedGroupKey.asStateFlow()
+
+    // Genera la lista de Artistas o Carpetas agrupadas según el chip activo
+    val currentGroups: StateFlow<List<AudioGroup>> = combine(
+        _allAudioList,
+        _currentFilter,
+        _searchQuery
+    ) { allTracks, filter, query ->
+        val filteredByQuery = if (query.isBlank()) {
+            allTracks
+        } else {
+            val lower = query.trim().lowercase()
+            allTracks.filter {
+                it.title.lowercase().contains(lower) ||
+                        it.artist.lowercase().contains(lower) ||
+                        it.folderName.lowercase().contains(lower)
+            }
+        }
+
+        when (filter) {
+            LibraryFilter.ARTISTS -> {
+                filteredByQuery
+                    .groupBy { it.artist.ifBlank { "Artista desconocido" } }
+                    .map { (artistName, tracks) ->
+                        AudioGroup(
+                            key = artistName,
+                            title = artistName,
+                            subtitle = "Artista",
+                            trackCount = tracks.size
+                        )
+                    }
+                    .sortedBy { it.title.lowercase() }
+            }
+            LibraryFilter.FOLDERS -> {
+                filteredByQuery
+                    .groupBy { it.folderPath }
+                    .map { (folderPath, tracks) ->
+                        val sampleTrack = tracks.first()
+                        val storageLabel = if (folderPath.contains("/storage/emulated/0")) {
+                            "Interna"
+                        } else {
+                            "Externa (SD)"
+                        }
+                        AudioGroup(
+                            key = folderPath,
+                            title = sampleTrack.folderName,
+                            subtitle = storageLabel,
+                            trackCount = tracks.size
+                        )
+                    }
+                    .sortedBy { it.title.lowercase() }
+            }
+            else -> emptyList()
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun playPrevious() {
         if (player.currentPosition > 3000L) {
             seekTo(0L)
             return
         }
-        val list = _allAudioList.value
+        val list = displayedAudioList.value.ifEmpty { _allAudioList.value }
         val current = _currentTrack.value ?: return
         val currentIndex = list.indexOfFirst { it.id == current.id }
         if (currentIndex > 0) {

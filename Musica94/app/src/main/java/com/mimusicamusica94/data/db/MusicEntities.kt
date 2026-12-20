@@ -32,7 +32,7 @@ data class PlaylistWithTracks(
     @Relation(
         parentColumn = "playlistId",
         entityColumn = "playlistId",
-        associateBy = Junction(PlaylistTrackCrossRef::class)
+        //associateBy = Junction(PlaylistTrackCrossRef::class)
     )
     val trackRefs: List<PlaylistTrackCrossRef>
 )
