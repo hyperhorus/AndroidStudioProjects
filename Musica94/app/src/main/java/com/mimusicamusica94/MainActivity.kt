@@ -68,6 +68,8 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
         (currentFilter == LibraryFilter.ARTISTS || currentFilter == LibraryFilter.FOLDERS) &&
                 selectedGroupKey == null
 
+    val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsState()
+    var showSleepTimerDialog by remember { mutableStateOf(false) }
 
 
     // Estados para diálogos modales
@@ -174,6 +176,25 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                // Botón de Temporizador de apagado (Sleep Timer)
+                TextButton(onClick = { showSleepTimerDialog = true }) {
+                    Icon(
+                        imageVector = Icons.Default.Timer,
+                        contentDescription = "Temporizador de apagado",
+                        tint = if (sleepTimerRemainingMs != null) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    if (sleepTimerRemainingMs != null) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = formatDuration(sleepTimerRemainingMs!!),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
                 // Solo mostramos el menú de tres puntos cuando estamos dentro de una Playlist
@@ -390,6 +411,21 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
             onConfirm = {
                 viewModel.deletePlaylist(target.playlist.playlistId)
                 playlistToDelete = null
+            }
+        )
+    }
+
+    if (showSleepTimerDialog) {
+        SleepTimerDialog(
+            remainingMs = sleepTimerRemainingMs,
+            onDismiss = { showSleepTimerDialog = false },
+            onSelectMinutes = { minutes ->
+                viewModel.startSleepTimer(minutes)
+                showSleepTimerDialog = false
+            },
+            onCancelTimer = {
+                viewModel.cancelSleepTimer()
+                showSleepTimerDialog = false
             }
         )
     }
@@ -714,6 +750,8 @@ fun DeletePlaylistDialog(
     )
 }
 
+
+
 @Composable
 fun AudioGroupRow(
     group: AudioGroup,
@@ -758,6 +796,63 @@ fun AudioGroupRow(
             )
         }
     }
+}
+
+@Composable
+fun SleepTimerDialog(
+    remainingMs: Long?,
+    onDismiss: () -> Unit,
+    onSelectMinutes: (Int) -> Unit,
+    onCancelTimer: () -> Unit
+) {
+    val options = listOf(15, 30, 60)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Temporizador de apagado") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (remainingMs != null) {
+                    Text(
+                        text = "La música se detendrá en ${formatDuration(remainingMs)}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                } else {
+                    Text(
+                        text = "Elige en cuánto tiempo deseas pausar la reproducción automáticamente:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+
+                options.forEach { minutes ->
+                    TextButton(
+                        onClick = { onSelectMinutes(minutes) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "$minutes minutos",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (remainingMs != null) {
+                TextButton(onClick = onCancelTimer) {
+                    Text("Desactivar", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cerrar")
+            }
+        }
+    )
 }
 
 fun formatDuration(durationMs: Long): String {

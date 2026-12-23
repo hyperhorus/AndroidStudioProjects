@@ -1,5 +1,6 @@
 package com.mimusicamusica94.ui
 
+
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 //enum class LibraryFilter { ALL, FAVORITES, PLAYLIST }
 enum class LibraryFilter { ALL, FAVORITES, PLAYLIST, ARTISTS, FOLDERS }
@@ -53,6 +55,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _selectedGroupKey = MutableStateFlow<String?>(null)
     val selectedGroupKey: StateFlow<String?> = _selectedGroupKey.asStateFlow()
+
+    // Estado del temporizador de apagado (milisegundos restantes, null = apagado)
+    private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
+    val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
+
+    private var sleepTimerJob: Job? = null
 
     // Flujos reactivos desde Room
     val favoriteIds: StateFlow<Set<Long>> = dao.getAllFavoriteIds()
@@ -286,6 +294,32 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         player.stop()
         seekTo(0L)
         _isPlaying.value = false
+    }
+
+    fun startSleepTimer(minutes: Int) {
+        // Si ya había un temporizador corriendo, lo cancelamos antes de iniciar el nuevo
+        sleepTimerJob?.cancel()
+        val totalMs = minutes * 60_000L
+        _sleepTimerRemainingMs.value = totalMs
+
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalMs
+            while (remaining > 0L) {
+                delay(1000L)
+                remaining = (remaining - 1000L).coerceAtLeast(0L)
+                _sleepTimerRemainingMs.value = remaining
+            }
+            // Al llegar a 0, pausamos la música y apagamos el indicador
+            player.pause()
+            _isPlaying.value = false
+            _sleepTimerRemainingMs.value = null
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingMs.value = null
     }
 
     private fun handleTrackEnded() {
