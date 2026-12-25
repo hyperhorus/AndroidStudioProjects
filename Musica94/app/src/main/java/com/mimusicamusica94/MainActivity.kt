@@ -128,7 +128,7 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                     onPrevious = { viewModel.playPrevious() },
                     onNext = { viewModel.playNext() },
                     onToggleShuffle = { viewModel.toggleShuffle() },
-                    onCycleRepeat = { viewModel.cycleRepeatMode() }
+                    onCycleRepeat = { viewModel.toggleRepeatMode() }
                 )
             }
         }

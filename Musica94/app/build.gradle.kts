@@ -56,6 +56,7 @@ dependencies {
 
     // Iconos extendidos (Play, Stop, Rewind, Forward)
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
+    implementation(libs.androidx.media3.session)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

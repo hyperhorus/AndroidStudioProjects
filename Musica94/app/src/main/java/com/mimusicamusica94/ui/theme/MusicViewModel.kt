@@ -4,9 +4,12 @@ package com.mimusicamusica94.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import com.google.common.util.concurrent.ListenableFuture
 import com.mimusicamusica94.data.AudioRepository
 import com.mimusicamusica94.data.db.FavoriteEntity
 import com.mimusicamusica94.data.db.MusicDatabase
@@ -37,6 +40,8 @@ data class AudioGroup(
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
     private val repository = AudioRepository(application)
     private val dao = MusicDatabase.getDatabase(application).musicDao()
     val player: ExoPlayer = ExoPlayer.Builder(application).build()
@@ -151,6 +156,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     handleTrackEnded()
                 }
             }
+
+            // 👇 NUEVO: se dispara al cambiar de canción desde la notificación, audífonos o la app
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val newId = mediaItem?.mediaId?.toLongOrNull() ?: return
+                val matchedTrack = _allAudioList.value.find { it.id == newId }
+                if (matchedTrack != null) {
+                    _currentTrack.value = matchedTrack
+                    _currentPosition.value = 0L
+                    _totalDuration.value =
+                        player.duration.takeIf { it > 0L } ?: matchedTrack.duration
+                }
+            }
         })
 
         viewModelScope.launch {
@@ -240,25 +257,31 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- CONTROLES DE REPRODUCCIÓN ---
     fun toggleShuffle() {
-        _isShuffleEnabled.value = !_isShuffleEnabled.value
+        val newValue = !_isShuffleEnabled.value
+        _isShuffleEnabled.value = newValue
+        player.shuffleModeEnabled = newValue
     }
 
-    fun cycleRepeatMode() {
+    fun toggleRepeatMode() {
         val nextMode = when (_repeatMode.value) {
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
         _repeatMode.value = nextMode
+        player.repeatMode = nextMode
     }
 
     fun playTrack(track: AudioTrack) {
+        val queue = displayedAudioList.value.ifEmpty { _allAudioList.value }
+        val startIndex = queue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+
         _currentTrack.value = track
         _currentPosition.value = 0L
         _totalDuration.value = track.duration
 
-        val mediaItem = MediaItem.fromUri(track.uri)
-        player.setMediaItem(mediaItem)
+        val mediaItems = queue.map { it.toMediaItem() }
+        player.setMediaItems(mediaItems, startIndex, 0L)
         player.prepare()
         player.play()
     }
@@ -332,23 +355,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playNext(autoTriggered: Boolean = false) {
-        // Navega sobre la lista actualmente visible (Todas, Favoritas o la Playlist activa)
-        val list = displayedAudioList.value.ifEmpty { _allAudioList.value }
-        val current = _currentTrack.value ?: return
-        if (list.isEmpty()) return
-
-        if (_isShuffleEnabled.value && list.size > 1) {
-            val candidates = list.filter { it.id != current.id }
-            playTrack(candidates.random())
-            return
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+            player.play()
+        } else if (!autoTriggered && player.mediaItemCount > 0) {
+            player.seekToDefaultPosition(0)
+            player.play()
         }
+    }
 
-        val currentIndex = list.indexOfFirst { it.id == current.id }
-        if (currentIndex != -1 && currentIndex + 1 < list.size) {
-            playTrack(list[currentIndex + 1])
-        } else if (!autoTriggered || _repeatMode.value == Player.REPEAT_MODE_ALL) {
-            playTrack(list[0])
-        }
+    private fun AudioTrack.toMediaItem(): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(id.toString()) // Crucial para sincronizar la pista actual con la UI
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+            .build()
     }
 
 
@@ -411,11 +437,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             seekTo(0L)
             return
         }
-        val list = displayedAudioList.value.ifEmpty { _allAudioList.value }
-        val current = _currentTrack.value ?: return
-        val currentIndex = list.indexOfFirst { it.id == current.id }
-        if (currentIndex > 0) {
-            playTrack(list[currentIndex - 1])
+        if (player.hasPreviousMediaItem()) {
+            player.seekToPreviousMediaItem()
+            player.play()
         }
     }
 
