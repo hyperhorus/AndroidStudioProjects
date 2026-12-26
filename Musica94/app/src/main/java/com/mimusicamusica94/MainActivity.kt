@@ -383,7 +383,7 @@ fun MusicAppScreen(viewModel: MusicViewModel) {
                 viewModel.addTrackToPlaylist(playlistId, selectedTrack.id)
                 trackForPlaylistDialog = null
             },
-            onCreateNewClick = {
+            onCreateNewPlaylist = {
                 trackForPlaylistDialog = null
                 showCreatePlaylistDialog = true
             }
@@ -527,33 +527,73 @@ fun AddToPlaylistDialog(
     playlists: List<PlaylistWithTracks>,
     onDismiss: () -> Unit,
     onSelectPlaylist: (Long) -> Unit,
-    onCreateNewClick: () -> Unit
+    onCreateNewPlaylist: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Agregar a Playlist") },
         text = {
             if (playlists.isEmpty()) {
-                Text("Aún no has creado ninguna playlist.")
+                Text(
+                    text = "Aún no tienes playlists creadas.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(playlists, key = { it.playlist.playlistId }) { item ->
-                        TextButton(
-                            onClick = { onSelectPlaylist(item.playlist.playlistId) },
-                            modifier = Modifier.fillMaxWidth()
+                    items(playlists, key = { it.playlist.playlistId }) { playlistWithTracks ->
+                        // 👇 Verificamos si el ID de la canción ya está en las referencias de esta playlist
+                        val alreadyInPlaylist = playlistWithTracks.trackRefs.any { it.trackId == track.id }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !alreadyInPlaylist) {
+                                    onSelectPlaylist(playlistWithTracks.playlist.playlistId)
+                                }
+                                .padding(vertical = 12.dp, horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text(
-                                text = "${item.playlist.name} (${item.trackRefs.size} canciones)",
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlistWithTracks.playlist.name,
+                                    fontWeight = if (alreadyInPlaylist) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (alreadyInPlaylist) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (alreadyInPlaylist) "Ya está en esta lista"
+                                    else "${playlistWithTracks.trackRefs.size} canciones",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (alreadyInPlaylist) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+
+                            // 👇 Palomita visual cuando la canción ya pertenece a la playlist
+                            if (alreadyInPlaylist) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "Ya agregada",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onCreateNewClick) {
-                Text("+ Crear nueva")
+            TextButton(onClick = onCreateNewPlaylist) {
+                Text("Nueva playlist")
             }
         },
         dismissButton = {
